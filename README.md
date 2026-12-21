@@ -32,5 +32,5 @@ chmod +x ./build.sh && ./build.sh
 ```
 or 
 ```sh
-gcc -O2 -Wall -Wextra RTD.C -lncursesw -o rentooldu
+gcc -O2 -Wall -Wextra RTD.c -lncursesw -o rentooldu
 sudo ./rentooldu
