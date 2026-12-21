@@ -28,7 +28,7 @@ At runtime:
 
 ## Build and Run
 Run `build.sh`.
-
+or 
 ```sh
 gcc -O2 -Wall -Wextra rentooldu.c -lncursesw -o rentooldu
 sudo ./rentooldu
