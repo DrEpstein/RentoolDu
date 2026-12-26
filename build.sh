@@ -6,6 +6,6 @@ if ! command -v gcc >/dev/null 2>&1; then
     exit 1
 fi
 
-gcc -O2 -Wall -Wextra RTD.c -lncurses -o rentooldu
+gcc -O2 -Wall -Wextra RTD.c -lncursesw -o rentooldu
 echo "Builded ./rentooldu"
 exec ./rentooldu
