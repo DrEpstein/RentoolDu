@@ -122,15 +122,11 @@ static void init_defaults(void) {
     list_init(&cfg.use_flags);
 }
 
-/* ============================================================================
-- UI helpers (ncurses)
-- ============================================================================ */
-
 static void draw_header(const char *subtitle) {
     int cols = getmaxx(stdscr);
     attron(A_REVERSE | A_BOLD);
     mvhline(0, 0, ' ', cols);
-    mvprintw(0, 2, "RentoolDu | The Gentoo Installer | UEFI: %s", cfg.uefi ? "YES" : "NO");
+    mvprintw(0, 2, "RentoolDu 0.20-alpha | The Gentoo Installer | UEFI: %s", cfg.uefi ? "YES" : "NO");
     attroff(A_REVERSE | A_BOLD);
     mvhline(1, 0, ' ', cols);
     attron(A_BOLD);
@@ -302,10 +298,6 @@ static int run_logged(const char *cmd) {
     return system(buf);
 }
 
-/* ============================================================================
-- 1. Disks, cfdisk, filesystems, mount
-- ============================================================================ */
-
 static void menu_disks(void) {
     ItemList disks;
     list_init(&disks);
@@ -319,7 +311,7 @@ static void menu_disks(void) {
             if (sscanf(line, "%63s %63s %255[^\n]", name, size, model) >= 1) {
                 if (strncmp(name, "loop", 4) == 0 || strncmp(name, "sr", 2) == 0 || strncmp(name, "zram", 4) == 0)
                     continue;
-                char path[128], desc[320];
+                char path[128], desc[322];
                 snprintf(path, sizeof(path), "/dev/%s", name);
                 snprintf(desc, sizeof(desc), "%s %s", size, model);
                 list_push(&disks, path, desc, 0);
@@ -342,7 +334,6 @@ static void menu_disks(void) {
         run_external(cmd);
     }
 
-    /* Partitions */
     ItemList parts;
     list_init(&parts);
     char cmd[256];
@@ -368,6 +359,9 @@ static void menu_disks(void) {
         list_free(&parts);
         return;
     }
+
+    cfg.boot_part[0] = '\0';
+    cfg.swap_part[0] = '\0';
 
     idx = ui_menu("Select ROOT (/) partition", &parts, NULL);
     if (idx >= 0) snprintf(cfg.root_part, sizeof(cfg.root_part), "%s", parts.data[idx].name);
@@ -448,10 +442,6 @@ static void menu_disks(void) {
     }
 }
 
-/* ============================================================================
-- 2. Init & Stage3
-- ============================================================================ */
-
 static void menu_stage3(void) {
     ItemList inits;
     list_init(&inits);
@@ -500,10 +490,6 @@ static void menu_stage3(void) {
     }
 }
 
-/* ============================================================================
-- 3. Timezone, Hostname, User
-- ============================================================================ */
-
 static void scan_zoneinfo(const char *base, const char *rel, ItemList *out) {
     char path[512];
     if (rel[0]) snprintf(path, sizeof(path), "%s/%s", base, rel);
@@ -518,7 +504,7 @@ static void scan_zoneinfo(const char *base, const char *rel, ItemList *out) {
             strcmp(de->d_name, "Factory") == 0) continue;
         if (strstr(de->d_name, ".tab") || strstr(de->d_name, ".list")) continue;
 
-        char full[512], nrel[256];
+        char full[1024], nrel[512];
         snprintf(full, sizeof(full), "%s/%s", path, de->d_name);
         if (rel[0]) snprintf(nrel, sizeof(nrel), "%s/%s", rel, de->d_name);
         else snprintf(nrel, sizeof(nrel), "%s", de->d_name);
@@ -554,10 +540,6 @@ static void menu_system(void) {
     ui_input("User", "Regular username (empty — root only):", cfg.username, sizeof(cfg.username));
 }
 
-/* ============================================================================
-- 4. make.conf + ALL USE flags from use.desc & use.local.desc
-- ============================================================================ */
-
 static void load_use_file(const char *path, ItemList *out) {
     FILE *fp = fopen(path, "r");
     if (!fp) return;
@@ -571,7 +553,7 @@ static void load_use_file(const char *path, ItemList *out) {
         char *flag = line;
         char *desc = sep + 3;
         while (*flag == ' ' || *flag == '\t') flag++;
-        if (flag[0] == '\0') continue;
+        if (flag[0] == '\0' || strchr(flag, ':')) continue;
         list_push(out, flag, desc, 0);
     }
     fclose(fp);
@@ -585,21 +567,10 @@ static void load_all_use_flags(void) {
         "/var/db/repos/gentoo/profiles/use.desc",
         NULL
     };
-    const char *local_paths[] = {
-        MNT_DIR "/var/db/repos/gentoo/profiles/use.local.desc",
-        "/var/db/repos/gentoo/profiles/use.local.desc",
-        NULL
-    };
 
     for (int i = 0; base_paths[i]; i++) {
         if (file_exists(base_paths[i])) {
             load_use_file(base_paths[i], &cfg.use_flags);
-            break;
-        }
-    }
-    for (int i = 0; local_paths[i]; i++) {
-        if (file_exists(local_paths[i])) {
-            load_use_file(local_paths[i], &cfg.use_flags);
             break;
         }
     }
@@ -619,17 +590,23 @@ static void write_makeconf(void) {
         ui_msg("Error", "Failed to write /mnt/gentoo/etc/portage/make.conf");
         return;
     }
-    fprintf(fp, "# Generated by RentoolDu\n");
     fprintf(fp, "COMMON_FLAGS=\"%s\"\n", cfg.cflags);
     fprintf(fp, "CFLAGS=\"${COMMON_FLAGS}\"\n");
     fprintf(fp, "CXXFLAGS=\"${COMMON_FLAGS}\"\n");
     fprintf(fp, "FCFLAGS=\"${COMMON_FLAGS}\"\n");
     fprintf(fp, "FFLAGS=\"${COMMON_FLAGS}\"\n\n");
     fprintf(fp, "MAKEOPTS=\"%s\"\n", cfg.makeopts);
-    fprintf(fp, "USE=\"%s", cfg.use_manual);
+    fprintf(fp, "USE=\"");
+    int first = 1;
+    if (cfg.use_manual[0]) {
+        fprintf(fp, "%s", cfg.use_manual);
+        first = 0;
+    }
     for (size_t i = 0; i < cfg.use_flags.len; i++) {
         if (cfg.use_flags.data[i].selected) {
-            fprintf(fp, " %s", cfg.use_flags.data[i].name);
+            if (!first) fprintf(fp, " ");
+            fprintf(fp, "%s", cfg.use_flags.data[i].name);
+            first = 0;
         }
     }
     fprintf(fp, "\"\n\n");
@@ -653,7 +630,7 @@ static void menu_makeconf(void) {
         list_push(&m, "5. L10N", cfg.l10n, 0);
         list_push(&m, "6. ACCEPT_LICENSE", cfg.accept_license, 0);
         snprintf(buf, sizeof(buf), "selected: %zu of %zu", count_selected_use(), cfg.use_flags.len);
-        list_push(&m, "7. ALL USE (use.desc + local)", buf, 0);
+        list_push(&m, "7. Global USE (use.desc)", buf, 0);
         list_push(&m, "8. Manual USE flags input", cfg.use_manual[0] ? cfg.use_manual : "(empty)", 0);
         list_push(&m, "9. Write make.conf", MNT_DIR "/etc/portage/make.conf", 0);
 
@@ -699,7 +676,7 @@ static void menu_makeconf(void) {
                 if (cfg.use_flags.len == 0) {
                     ui_msg("USE flags", "use.desc not found. Run emerge-webrsync first or enter manually.");
                 } else {
-                    ui_checklist("ALL USE flags (use.desc + use.local.desc)", &cfg.use_flags);
+                    ui_checklist("Global USE flags (use.desc)", &cfg.use_flags);
                 }
                 break;
             case 7: ui_input("USE (manual input)", "Space-separated flags (- prefix allowed):", cfg.use_manual, sizeof(cfg.use_manual)); break;
@@ -710,10 +687,6 @@ static void menu_makeconf(void) {
         }
     }
 }
-
-/* ============================================================================
-- 5. DE / WM & DM
-- ============================================================================ */
 
 static void menu_gui(void) {
     ItemList de;
@@ -763,10 +736,6 @@ static void menu_gui(void) {
     list_free(&dm);
 }
 
-/* ============================================================================
-- 6. Kernel & Bootloader
-- ============================================================================ */
-
 static void menu_kernel(void) {
     ItemList k;
     list_init(&k);
@@ -790,10 +759,6 @@ static void menu_kernel(void) {
     list_free(&b);
 }
 
-/* ============================================================================
-- 7. Generate stage2.sh + fstab + run chroot
-- ============================================================================ */
-
 static void get_uuid(const char *part, char *out, size_t max_len) {
     out[0] = '\0';
     if (!part[0]) return;
@@ -815,12 +780,11 @@ static void run_install(void) {
     write_makeconf();
 
     run_logged("cp -L /etc/resolv.conf " MNT_DIR "/etc/");
-    run_logged("mount --types proc /proc " MNT_DIR "/proc");
-    run_logged("mount --rbind /sys " MNT_DIR "/sys && mount --make-rslave " MNT_DIR "/sys");
-    run_logged("mount --rbind /dev " MNT_DIR "/dev && mount --make-rslave " MNT_DIR "/dev");
-    run_logged("mount --bind /run " MNT_DIR "/run && mount --make-slave " MNT_DIR "/run");
+    run_logged("mountpoint -q " MNT_DIR "/proc || mount --types proc /proc " MNT_DIR "/proc");
+    run_logged("mountpoint -q " MNT_DIR "/sys || (mount --rbind /sys " MNT_DIR "/sys && mount --make-rslave " MNT_DIR "/sys)");
+    run_logged("mountpoint -q " MNT_DIR "/dev || (mount --rbind /dev " MNT_DIR "/dev && mount --make-rslave " MNT_DIR "/dev)");
+    run_logged("mountpoint -q " MNT_DIR "/run || (mount --bind /run " MNT_DIR "/run && mount --make-slave " MNT_DIR "/run)");
 
-    /* fstab */
     char ruuid[128], buuid[128], suuid[128];
     get_uuid(cfg.root_part, ruuid, sizeof(ruuid));
     get_uuid(cfg.boot_part, buuid, sizeof(buuid));
@@ -828,14 +792,12 @@ static void run_install(void) {
 
     FILE *ff = fopen(MNT_DIR "/etc/fstab", "w");
     if (ff) {
-        fprintf(ff, "# Generated by RentoolDu\n");
         if (ruuid[0]) fprintf(ff, "UUID=%s  /  %s  defaults,noatime  0 1\n", ruuid, cfg.root_fs);
         if (buuid[0]) fprintf(ff, "UUID=%s  %s  %s  defaults  0 2\n", buuid, cfg.uefi ? "/boot/efi" : "/boot", cfg.boot_fs);
         if (suuid[0]) fprintf(ff, "UUID=%s  none  swap  sw  0 0\n", suuid);
         fclose(ff);
     }
 
-    /* stage2 .sh */
     FILE *sf = fopen(MNT_DIR "/root/rentooldu_stage2.sh", "w");
     if (!sf) {
         ui_msg("Error", "Failed to create /mnt/gentoo/root/rentooldu_stage2.sh");
@@ -853,6 +815,12 @@ static void run_install(void) {
     fprintf(sf, "emerge --verbose --update --deep --newuse @world\n");
     fprintf(sf, "emerge app-admin/sudo app-editors/vim sys-apps/pciutils net-misc/dhcpcd\n");
 
+    if (strstr(cfg.init, "systemd")) {
+        fprintf(sf, "systemctl enable dhcpcd || true\n");
+    } else {
+        fprintf(sf, "rc-update add dhcpcd default || true\n");
+    }
+
     if (cfg.username[0]) {
         fprintf(sf, "useradd -m -G wheel,audio,video,usb,input -s /bin/bash '%s' || true\n", cfg.username);
         fprintf(sf, "echo 'Password for %s:'\npasswd '%s'\n", cfg.username, cfg.username);
@@ -861,6 +829,7 @@ static void run_install(void) {
 
     if (strcmp(cfg.kernel_mode, "sources") == 0) {
         fprintf(sf, "emerge sys-kernel/gentoo-sources sys-kernel/linux-firmware\n");
+        fprintf(sf, "eselect kernel set 1\n");
         fprintf(sf, "cd /usr/src/linux && make menuconfig && make %s && make modules_install && make install\n", cfg.makeopts);
     } else if (strcmp(cfg.kernel_mode, "bin") == 0) {
         fprintf(sf, "emerge sys-kernel/gentoo-kernel-bin sys-kernel/linux-firmware\n");
@@ -873,11 +842,22 @@ static void run_install(void) {
 
     if (strcmp(cfg.bootloader, "grub") == 0) {
         fprintf(sf, "emerge sys-boot/grub\n");
-        if (cfg.uefi) fprintf(sf, "grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Gentoo\n");
-        else fprintf(sf, "grub-install %s\n", cfg.disk);
+        if (cfg.uefi) {
+            fprintf(sf, "grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Gentoo\n");
+        } else if (cfg.disk[0]) {
+            fprintf(sf, "grub-install %s\n", cfg.disk);
+        } else {
+            fprintf(sf, "echo 'ERROR: disk not set for BIOS grub-install'\n");
+        }
         fprintf(sf, "grub-mkconfig -o /boot/grub/grub.cfg\n");
     } else if (strcmp(cfg.bootloader, "systemd-boot") == 0) {
         fprintf(sf, "bootctl install || true\n");
+    } else if (strcmp(cfg.bootloader, "efibootmgr") == 0) {
+        fprintf(sf, "emerge sys-boot/efibootmgr\n");
+        fprintf(sf, "echo 'efibootmgr installed. Configure boot entry manually.'\n");
+    } else if (strcmp(cfg.bootloader, "syslinux") == 0) {
+        fprintf(sf, "emerge sys-boot/syslinux\n");
+        fprintf(sf, "echo 'syslinux installed. Configure /boot/syslinux manually.'\n");
     }
 
     fprintf(sf, "echo '>>> DONE. Exit chroot (exit) and reboot.'\n");
@@ -906,7 +886,7 @@ int main(void) {
         list_push(&main_m, "2. Init and Stage3 download", cfg.init, 0);
         list_push(&main_m, "3. Timezone, hostname, user", cfg.timezone, 0);
         snprintf(b, sizeof(b), "USE selected: %zu", count_selected_use());
-        list_push(&main_m, "4. make.conf and ALL USE flags", b, 0);
+        list_push(&main_m, "4. make.conf and global USE", b, 0);
         snprintf(b, sizeof(b), "%s | %s", cfg.de_wm, cfg.dm);
         list_push(&main_m, "5. DE / WM and DM", b, 0);
         snprintf(b, sizeof(b), "%s | %s", cfg.kernel_mode, cfg.bootloader);
