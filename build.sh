@@ -7,5 +7,5 @@ if ! command -v gcc >/dev/null 2>&1; then
 fi
 
 gcc -O2 -Wall -Wextra RTD.c -lncursesw -o rentooldu
-echo "Builded ./rentooldu"
+echo "Built ./rentooldu"
 exec ./rentooldu
