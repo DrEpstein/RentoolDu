@@ -2,10 +2,10 @@
 set -e
 
 if ! command -v gcc >/dev/null 2>&1; then
-    echo "Нет gcc."
+    echo "N/a gcc."
     exit 1
 fi
 
-gcc -O2 -Wall -Wextra rentooldu.c -lncurses -o rentooldu
-echo "Собрано: ./rentooldu"
+gcc -O2 -Wall -Wextra RTD.c -lncursesw -o rentooldu
+echo "Built ./rentooldu"
 exec ./rentooldu
